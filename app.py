@@ -1,62 +1,132 @@
-import streamlit as st, pandas as pd, urllib.parse
-st.set_page_config(page_title="Control Deuda OPEX CAPEX", layout="wide")
-st.markdown("""<style>
-.stApp{background:#f4f7fb}.card{background:linear-gradient(135deg,#062a4d,#0a4d68);color:white;
-padding:22px;border-radius:18px}.card small{opacity:.8}.card h2{margin:4px 0;color:white}
-h1,h2,h3{color:#062a4d}</style>""",unsafe_allow_html=True)
-st.title("Panel de Control Deuda OPEX / CAPEX")
-f=st.file_uploader("Sube el Excel de deuda",type=["xlsx","xls","txt"])
-if not f: st.info("Sube el archivo para comenzar"); st.stop()
-df=pd.read_excel(f,sheet_name="< Planilla >")
-df.columns=[str(c).strip() for c in df.columns]
-df["Tipo de Costo"]=df["Tipo de Costo"].astype(str).str.upper().str.strip()
-df["Area Gestón"]=df["Area Gestón"].replace({"Front de Pago":"Soporte Proceso"}).fillna("Sin asignar")
-for c in ["Fecha ejecución","Fecha Hes","Fecha Ingreso Folio"]:
-    df[c]=pd.to_datetime(df[c],errors="coerce")
-df["Año"]=df["Fecha ejecución"].dt.year
-st.sidebar.header("Filtros")
-sel={}
-for col,label in [("Delegacion","Delegación"),("EECC","Empresa Contratista"),("Supervisor CGE","Gestor Responsable"),("Año","Año en ejercicio"),("Area Gestón","Área Responsable"),("Tipo de Costo","Tipo de Costo")]:
-    sel[col]=st.sidebar.multiselect(label,sorted(df[col].dropna().astype(str).unique()))
-if st.sidebar.button("Restablecer filtros"): st.rerun()
-d=df.copy()
-for col,vals in sel.items():
-    if vals: d=d[d[col].astype(str).isin(vals)]
-EXCL=["0.0. EDP Rechazado (irreversible)","4.0. EDP con HES Liberada"]
-deuda=d[~d["Estatus"].isin(EXCL)]
-pago=d[d["Estatus"]=="4.0. EDP con HES Liberada"]
-c=deuda[deuda["Tipo de Costo"]=="CAPEX"]["Monto"].sum()
-o=deuda[deuda["Tipo de Costo"]=="OPEX"]["Monto"].sum()
-cols=st.columns(3)
-for col,t,v in zip(cols,["Deuda CAPEX","Deuda OPEX","Deuda TOTAL"],[c,o,c+o]):
-    col.markdown(f'<div class="card"><small>{t}</small><h2>${v:,.0f}</h2></div>'.replace(",","."),unsafe_allow_html=True)
-resumen=urllib.parse.quote(f"Deuda total OPEX/CAPEX: ${c+o:,.0f}")
-a,b,cc=st.columns(3)
-a.download_button("Exportar deuda CSV",deuda.to_csv(index=False),"deuda.csv")
-b.link_button("Compartir WhatsApp",f"https://wa.me/?text={resumen}")
-cc.link_button("Compartir correo",f"mailto:?subject=Deuda OPEX CAPEX&body={resumen}")
-def tabla(x,col,titulo):
-    st.subheader(titulo)
-    t=x.groupby(col,dropna=False)["Monto"].agg(Cantidad="count",Monto="sum").reset_index().sort_values("Monto",ascending=False)
-    st.dataframe(t,use_container_width=True,hide_index=True)
-    return t
-tab1,tab2,tab3=st.tabs(["Deuda","Status Folio","Pago"])
+import io
+import pandas as pd
+import streamlit as st
+
+st.set_page_config(page_title="Control Deuda QM", layout="wide")
+
+st.markdown("""
+<style>
+.block-container{padding:1rem .8rem}
+h1{color:#0b3d66}
+[data-testid="stMetric"]{background:#eef5fb;border:1px solid #cfe3f3;
+border-radius:14px;padding:12px}
+.stTabs [data-baseweb="tab"]{font-size:17px;font-weight:700}
+</style>
+""", unsafe_allow_html=True)
+
+COLUMNAS = [
+"EECC","Zonal","Delegacion","Fecha envío","Fecha ejecución","Descripción",
+"Estado de Pago","Monto","Estatus","Obs. Estatus","Status de la Deuda",
+"Tipo Costo","Nivel 1 Costo","Nivel 2 Costo","Nivel 3 Costo",
+"Objeto de Imputación","N° ID (Cotalcker)","N° OC","N° Folio (Portal)",
+"Folio Planilla Emergencia","N° HES","Supervisor CGE","Proceso EJEC",
+"Documento","Fecha Hes","Mes Hes","Año HES","Status Folio",
+"Fecha Ingreso Folio","Mes de Ingreso Folio","Fecha Hoy","Sub-Estado",
+"Cantidad de Dias de folio","Antigüedad de Folios","EDP Con OC (Si/No)",
+"EDP con Folio (Si/No)","Mes Ejecución","Año Ingreso Folio","Area Gestión"
+]
+
+st.title("📊 Control Deuda QM")
+st.caption("Resumen, Folio y Pago desde una sola base")
+
+archivo = st.file_uploader("Sube el Excel de la deuda", type=["xlsx","xlsm"])
+
+if not archivo:
+    st.info("Sube el archivo Excel para comenzar.")
+    st.stop()
+
+@st.cache_data(show_spinner="Cargando base...")
+def cargar(f):
+    df = pd.read_excel(f, sheet_name=0)
+    df = df.iloc[:, :len(COLUMNAS)]
+    df.columns = COLUMNAS[:len(df.columns)]
+    df["Monto"] = pd.to_numeric(df["Monto"], errors="coerce").fillna(0)
+    return df
+
+df = cargar(archivo)
+f = df.copy()
+
+st.sidebar.header("🔎 Filtros")
+
+def filtro(col):
+    global f
+    vals = sorted(f[col].dropna().astype(str).unique())
+    sel = st.sidebar.multiselect(col, vals)
+    if sel:
+        f = f[f[col].astype(str).isin(sel)]
+
+for c in ["Zonal","Delegacion","Tipo Costo","Estado de Pago","Estatus",
+          "Status de la Deuda","Status Folio","Mes Ejecución",
+          "Año Ingreso Folio","Supervisor CGE","Area Gestión"]:
+    filtro(c)
+
+buscar = st.sidebar.text_input("Buscar texto, OC, folio o HES")
+if buscar:
+    f = f[f.astype(str).apply(
+        lambda r: buscar.lower() in " ".join(r).lower(), axis=1)]
+
+def dinero(x):
+    return "$" + f"{x:,.0f}".replace(",", ".")
+
+def descargar(datos, nombre):
+    out = io.BytesIO()
+    with pd.ExcelWriter(out, engine="openpyxl") as w:
+        datos.to_excel(w, index=False, sheet_name="Filtrado")
+    st.download_button("⬇️ Descargar Excel filtrado", out.getvalue(),
+        file_name=nombre,
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+tab1, tab2, tab3 = st.tabs(["📌 Resumen", "🧾 Folio", "💰 Pago"])
+
 with tab1:
-    tabla(deuda,"Delegacion","Deuda por Delegación")
-    tabla(deuda,"EECC","Deuda por Empresa Contratista")
-    x=deuda.copy(); x["Mes"]=x["Fecha ejecución"].dt.to_period("M").astype(str)
-    t=tabla(x,"Mes","Deuda por Mes de Ejecución"); st.bar_chart(t.set_index("Mes")["Monto"])
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Registros", f"{len(f):,}".replace(",", "."))
+    c2.metric("Monto total", dinero(f["Monto"].sum()))
+    con_folio = f["N° Folio (Portal)"].notna() & (f["N° Folio (Portal)"].astype(str).str.strip() != "")
+    c3.metric("Con folio", int(con_folio.sum()))
+
+    st.subheader("Monto por Tipo Costo")
+    st.bar_chart(f.groupby("Tipo Costo")["Monto"].sum())
+
+    st.subheader("Monto por Estado de Pago")
+    st.bar_chart(f.groupby("Estado de Pago")["Monto"].sum())
+
+    st.dataframe(f, use_container_width=True, height=450)
+    descargar(f, "deuda_filtrada.xlsx")
+
 with tab2:
-    est=st.multiselect("Status del Folio",sorted(d["Status Folio"].dropna().unique()))
-    x=d[d["Status Folio"].isin(est)] if est else d
-    tabla(x,"Status Folio","Cantidad y monto por Status del Folio")
-    x=x.copy(); x["Días"]=(pd.Timestamp.today()-x["Fecha Ingreso Folio"]).dt.days
-    x["Tramo"]=pd.cut(x["Días"],[-1,5,10,20,30,45,99999],labels=["0-5","5-10","10-20","20-30","30-45","Mayor a 45"])
-    st.subheader("Folios por Delegación y tramo de días")
-    st.dataframe(pd.crosstab(x["Delegacion"],x["Tramo"],margins=True),use_container_width=True)
+    excluir = ["Hes Liberada", "Rechazada", "Rechazada SSPP"]
+    folio = f[~f["Estatus"].astype(str).str.strip().isin(excluir)].copy()
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Folios válidos", len(folio))
+    c2.metric("Monto", dinero(folio["Monto"].sum()))
+    sin = folio["N° Folio (Portal)"].isna() | (folio["N° Folio (Portal)"].astype(str).str.strip() == "")
+    c3.metric("Sin folio", int(sin.sum()))
+
+    cols = ["EECC","Zonal","Delegacion","Descripción","Monto","Estatus",
+            "Tipo Costo","N° OC","N° Folio (Portal)",
+            "Folio Planilla Emergencia","N° HES","Status Folio",
+            "Fecha Ingreso Folio","Mes de Ingreso Folio",
+            "Cantidad de Dias de folio","Antigüedad de Folios",
+            "EDP con Folio (Si/No)"]
+    st.dataframe(folio[cols], use_container_width=True, height=500)
+    descargar(folio[cols], "folios_filtrados.xlsx")
+
 with tab3:
-    st.caption("Pago = 4.0. EDP con HES Liberada, mes según Fecha Hes")
-    t1=tabla(pago,"Delegacion","Pago por Delegación"); st.bar_chart(t1.set_index("Delegacion")["Monto"])
-    t2=tabla(pago,"EECC","Pago por Contratista"); st.bar_chart(t2.set_index("EECC")["Monto"])
-    p=pago.copy(); p["Mes Pago"]=p["Fecha Hes"].dt.to_period("M").astype(str)
-    t3=tabla(p,"Mes Pago","Pago por Mes"); st.bar_chart(t3.set_index("Mes Pago")["Monto"])
+    c1, c2 = st.columns(2)
+    c1.metric("Registros", len(f))
+    c2.metric("Monto", dinero(f["Monto"].sum()))
+
+    st.subheader("Monto por Estado de Pago")
+    resumen = f.groupby("Estado de Pago", dropna=False).agg(
+        Registros=("Monto","size"), Monto=("Monto","sum")).reset_index()
+    st.dataframe(resumen, use_container_width=True)
+
+    cols = ["EECC","Zonal","Delegacion","Fecha envío","Fecha ejecución",
+            "Descripción","Estado de Pago","Monto","Estatus",
+            "Status de la Deuda","Tipo Costo","N° OC",
+            "N° Folio (Portal)","N° HES","EDP Con OC (Si/No)",
+            "EDP con Folio (Si/No)","Mes Ejecución"]
+    st.dataframe(f[cols], use_container_width=True, height=500)
+    descargar(f[cols], "pagos_filtrados.xlsx")
